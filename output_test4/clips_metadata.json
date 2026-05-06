@@ -1,0 +1,35 @@
+[
+  {
+    "index": 1,
+    "title": "Mekanisme Mengarahkan Nasib",
+    "reason": "Penjelasan yang menarik tentang bagaimana kita tidak bisa mengarahkan nasib jika tidak memahami mekanismenya, disamakan dengan mengendarai motor.",
+    "start": 402.0,
+    "end": 501.0,
+    "duration": 99.0,
+    "format": "9:16",
+    "clip_path": "output_test4/clip_01_Mekanisme_Mengarahkan_Nasib.mp4",
+    "srt_path": "output_test4/clip_01_Mekanisme_Mengarahkan_Nasib.srt"
+  },
+  {
+    "index": 2,
+    "title": "Lima Alam Realitas Kehidupan",
+    "reason": "Pembahasan tentang lima alam realitas (Haud, Lahut, Jabarut, Malakut, Nasud) dan bagaimana nasib yang kita alami ada di alam Nasud.",
+    "start": 644.0,
+    "end": 711.0,
+    "duration": 67.0,
+    "format": "9:16",
+    "clip_path": "output_test4/clip_02_Lima_Alam_Realitas_Kehidupan.mp4",
+    "srt_path": "output_test4/clip_02_Lima_Alam_Realitas_Kehidupan.srt"
+  },
+  {
+    "index": 3,
+    "title": "Bahaya 'Kecampuran Warna' di Jabarut",
+    "reason": "Penjelasan bahwa kebiasaan buruk adalah hasil dari 'kecampuran warna' di alam Jabarut, dan kedaulatan diri adalah kunci untuk tidak mudah dipengaruhi.",
+    "start": 1413.0,
+    "end": 1521.0,
+    "duration": 108.0,
+    "format": "9:16",
+    "clip_path": "output_test4/clip_03_Bahaya_Kecampuran_Warna_di_Jabarut.mp4",
+    "srt_path": "output_test4/clip_03_Bahaya_Kecampuran_Warna_di_Jabarut.srt"
+  }
+]
