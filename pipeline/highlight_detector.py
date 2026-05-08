@@ -1,35 +1,22 @@
+"""Back-compat shim — `from pipeline.highlight_detector import detect_highlights`
+still works. Real provider impls live in :mod:`pipeline.llm_providers`.
+"""
+from __future__ import annotations
+
 import os
-import json
-import re
-from google import genai
+from typing import Any
+
 from dotenv import load_dotenv
 
+from pipeline.llm_providers import get_provider
+from pipeline.llm_providers._validation import (
+    CANONICAL_VIDEO_CLIPPER_PROMPT,
+    PROMPT_TEMPLATE,
+    build_prompt,
+    parse_and_validate,
+)
+
 load_dotenv()
-
-
-PROMPT_TEMPLATE = """
-Kamu adalah AI editor video yang expert. Berikut adalah transkrip video lengkap dengan timestamp:
-
-{transcript}
-
-Tugas kamu: pilih {num_clips} bagian paling menarik dan engaging dari video ini yang cocok dijadikan short clip (durasi {min_dur}-{max_dur} detik).
-
-Kriteria highlight yang bagus:
-- Informasi yang mengejutkan atau insight menarik
-- Momen emosional atau humor
-- Poin utama yang berdampak
-- Bagian yang bisa berdiri sendiri tanpa konteks panjang
-
-Balas HANYA dalam format JSON array berikut, tanpa penjelasan tambahan:
-[
-  {{
-    "start": <float detik>,
-    "end": <float detik>,
-    "reason": "<alasan singkat kenapa ini menarik>",
-    "title": "<judul clip yang catchy>"
-  }}
-]
-"""
 
 
 def detect_highlights(
@@ -37,63 +24,124 @@ def detect_highlights(
     num_clips: int = 5,
     min_dur: int = 30,
     max_dur: int = 60,
-) -> list[dict]:
+    user_prompt: str | None = None,
+    provider: str | None = None,
+    model: str | None = None,
+    source: str | None = None,
+    audio_path: str | None = None,
+) -> list[dict[str, Any]]:
+    """Pick highlights using the configured LLM provider.
+
+    Selection order: explicit ``provider`` arg > ``CLIPER_LLM_PROVIDER`` env
+    > API-key-backed provider > Claude OAuth > "gemini".
+    Model: explicit ``model`` arg > ``CLIPER_LLM_MODEL`` env > provider default.
+
+    Real-engagement boosters (both fail-open):
+      - ``source`` YouTube URL → retention heatmap boost (≤+5)
+      - ``audio_path`` → RMS energy peak boost (≤+3)
+    The LLM is still the load-bearing scorer; these ground its picks in
+    audience-replay and acoustic-saliency signals.
+
+    Final scores capped at 99 and a length-aware nudge biases toward the
+    30-45s viral median (OpusClip 13.5M-clip empirical finding).
     """
-    Pake Gemini buat deteksi bagian paling menarik dari transkrip.
-    Return list of highlights: [{"start", "end", "reason", "title"}]
-    """
-    from pipeline.transcriber import segments_to_text
+    prompt = build_prompt(segments, num_clips, min_dur, max_dur, user_prompt)
 
-    transcript = segments_to_text(segments)
-    prompt = PROMPT_TEMPLATE.format(
-        transcript=transcript,
-        num_clips=num_clips,
-        min_dur=min_dur,
-        max_dur=max_dur,
-    )
+    fn = get_provider(provider)
+    raw = fn(prompt, model)
 
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    response = client.models.generate_content(
-        model="models/gemini-2.5-flash-lite",
-        contents=prompt,
-    )
-    raw = response.text.strip()
+    highlights = parse_and_validate(raw, segments, min_dur, max_dur)
+    highlights = _apply_heatmap_boost(highlights, source)
+    highlights = _apply_audio_energy_boost(highlights, audio_path)
+    highlights = _apply_length_nudge(highlights)
+    highlights.sort(key=lambda x: x.get("virality_score", 0), reverse=True)
+    return highlights
 
-    # Bersihin response kalau ada markdown code block
-    raw = re.sub(r"```(?:json)?", "", raw).strip().rstrip("```").strip()
 
-    highlights = json.loads(raw)
+def _apply_heatmap_boost(
+    highlights: list[dict[str, Any]],
+    source: str | None,
+) -> list[dict[str, Any]]:
+    """YouTube retention heatmap boost — top-N% replay peaks add ≤+5."""
+    if not source:
+        return highlights
+    from pipeline.yt_heatmap import boost_for_window, fetch_heatmap
 
-    # Validasi & clamp durasi
-    validated = []
-    video_end = segments[-1]["end"] if segments else 0
+    heatmap = fetch_heatmap(source)
+    if not heatmap:
+        return highlights
     for h in highlights:
-        start = max(0.0, float(h["start"]))
-        end = float(h["end"])
+        try:
+            start = float(h.get("start", 0) or 0)
+            end = float(h.get("end", start) or start)
+        except (TypeError, ValueError):
+            continue
+        boost = boost_for_window(start, end, heatmap)
+        if boost <= 0:
+            continue
+        new_score = min(100, int(h.get("virality_score", 0) or 0) + int(round(boost)))
+        h["virality_score"] = new_score
+        h["overall_score"] = new_score
+        h["heatmap_boost"] = round(boost, 2)
+    return highlights
 
-        # Fix kalau Gemini return end < start (salah urutan)
-        if end < start:
-            start, end = min(start, end), max(start, end)
 
-        # Clamp ke batas video
-        start = min(start, video_end)
-        end = min(end, video_end)
+def _apply_audio_energy_boost(
+    highlights: list[dict[str, Any]],
+    audio_path: str | None,
+) -> list[dict[str, Any]]:
+    """RMS-peak boost — laughs / applause / music drops add ≤+3."""
+    if not audio_path:
+        return highlights
+    from pipeline.audio_energy import boost_for_window, find_peak_windows
 
+    peaks = find_peak_windows(audio_path)
+    if not peaks:
+        return highlights
+    for h in highlights:
+        try:
+            start = float(h.get("start", 0) or 0)
+            end = float(h.get("end", start) or start)
+        except (TypeError, ValueError):
+            continue
+        boost = boost_for_window(start, end, peaks)
+        if boost <= 0:
+            continue
+        new_score = min(100, int(h.get("virality_score", 0) or 0) + int(round(boost)))
+        h["virality_score"] = new_score
+        h["overall_score"] = new_score
+        h["audio_boost"] = round(boost, 2)
+    return highlights
+
+
+def _apply_length_nudge(
+    highlights: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Bias scores toward the 30-45s viral median (OpusClip 13.5M study).
+
+    +3 for 30-45s, +1 for 20-30 or 45-60, no change elsewhere. Capped at 99.
+    """
+    for h in highlights:
+        try:
+            start = float(h.get("start", 0) or 0)
+            end = float(h.get("end", start) or start)
+        except (TypeError, ValueError):
+            continue
         dur = end - start
-        if dur < min_dur:
-            end = start + min_dur   # extend end, jangan batasi ke video_end
-        if dur > max_dur:
-            end = start + max_dur
+        if 30 <= dur <= 45:
+            nudge = 3
+        elif 20 <= dur < 30 or 45 < dur <= 60:
+            nudge = 1
+        else:
+            nudge = 0
+        if not nudge:
+            continue
+        new_score = min(100, int(h.get("virality_score", 0) or 0) + nudge)
+        h["virality_score"] = new_score
+        h["overall_score"] = new_score
+        h["length_nudge"] = nudge
+    return highlights
 
-        # Safety final: pastiin end selalu > start
-        if end <= start:
-            end = start + min_dur
 
-        validated.append({
-            "start": round(start, 2),
-            "end": round(end, 2),
-            "reason": h.get("reason", ""),
-            "title": h.get("title", f"Clip {len(validated)+1}"),
-        })
-
-    return validated
+# Re-export for tests that previously patched these symbols
+__all__ = ["detect_highlights", "PROMPT_TEMPLATE", "CANONICAL_VIDEO_CLIPPER_PROMPT"]
